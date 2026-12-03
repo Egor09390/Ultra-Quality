@@ -263,6 +263,9 @@ object SettingsRegistry {
 
     // ------------------------------------------------------------------------------------------------ testing
 
+    @JvmField val QUALITY_CONTROL_URL = string("quality_control_url", "") {
+        it.isEmpty() || it.startsWith("https://", ignoreCase = true) && SpeedTestSettings.isValidHttpUrl(it)
+    }
     @JvmField val QUALITY_GATEWAY_URL = string("quality_gateway_url", "https://google.com/") {
         it.startsWith("https://", ignoreCase = true) && SpeedTestSettings.isValidHttpUrl(it)
     }

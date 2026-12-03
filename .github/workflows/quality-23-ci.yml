@@ -1,0 +1,62 @@
+name: Quality 23 Android checks
+
+on:
+  push:
+    branches: [quality-23]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quality-23-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    env:
+      UPDATE_SIGNER_SHA256: 16ae8140f4e64e5cd4819a0c06365a55e938e2f1a396ea7fab71efed2cd8e6dd
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Verify quality.22 ancestry
+        run: |
+          test "$(git rev-parse refs/tags/v2.0.7-quality.22)" = e8c3f46a49350647b38e144c75745f0d9969e729
+          git merge-base --is-ancestor refs/tags/v2.0.7-quality.22 HEAD
+      - name: Test the reference control point
+        run: |
+          python3 -m venv "$RUNNER_TEMP/quality-control"
+          "$RUNNER_TEMP/quality-control/bin/pip" install -r tools/quality-control/requirements.txt
+          "$RUNNER_TEMP/quality-control/bin/python" -m unittest discover -s tools/quality-control -v
+      - name: Stage Android project
+        run: |
+          git archive HEAD:ThroneForAndroid | tar -x
+          sed -i 's/^PACKAGE_NAME=.*/PACKAGE_NAME=com.nb4a.throne.quality.debug/' nb4a.properties
+      - name: Run Gradle tests and build release
+        uses: ./.github/actions/android-build
+        with:
+          tasks: app:testOssDebugUnitTest app:assembleOssRelease --max-workers=1
+          channel: stable
+          build-number: '999'
+          sign: 'false'
+      - name: Verify the unsigned ARM64 package
+        run: |
+          set -euo pipefail
+          mkdir candidate
+          shopt -s nullglob
+          apks=(app/build/outputs/apk/oss/release/*arm64-v8a*unsigned.apk)
+          test "${#apks[@]}" -eq 1
+          "$ANDROID_HOME/build-tools/35.0.1/aapt2" dump badging "${apks[0]}" > "$RUNNER_TEMP/badging"
+          grep -F "name='com.nb4a.throne.quality.debug' versionCode='136999' versionName='2.0.7-quality.23'" "$RUNNER_TEMP/badging"
+          cp "${apks[0]}" candidate/Ultra-2.0.7-quality.23-arm64-v8a-unsigned.apk
+          git rev-parse HEAD > candidate/SOURCE_COMMIT
+          printf '%s\n' "$GITHUB_RUN_ID" > candidate/WORKFLOW_RUN
+          (cd candidate && sha256sum *.apk > SHA256SUMS)
+      - uses: actions/upload-artifact@v7
+        with:
+          name: quality-23-arm64-unsigned
+          path: candidate/
+          if-no-files-found: error
+          retention-days: 7

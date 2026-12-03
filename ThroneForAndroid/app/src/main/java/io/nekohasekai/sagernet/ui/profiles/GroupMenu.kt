@@ -78,7 +78,7 @@ class GroupMenu(private val host: ConfigurationFragment) {
             R.id.action_test_ip -> ProfileTests.startGroup(host, TestSpec.KIND_IP, id)
             R.id.action_test_speed -> ProfileTests.startGroup(host, TestSpec.KIND_SPEED, id)
             R.id.action_test_service -> ProfileTests.startServiceGroup(host, id)
-            R.id.action_test_quality -> ProfileTests.startGroup(host, TestSpec.KIND_QUALITY, id)
+            R.id.action_test_quality -> ProfileTests.qualityMenu(host, id)
             else -> return false
         }
         return true

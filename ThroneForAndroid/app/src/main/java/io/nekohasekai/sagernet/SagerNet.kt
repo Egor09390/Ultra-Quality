@@ -210,7 +210,16 @@ class SagerNet : Application(),
         fun stopService() =
             application.sendBroadcast(Intent(Action.CLOSE).setPackage(application.packageName))
 
-        var underlyingNetwork: Network? = null
+        @Volatile var underlyingNetwork: Network? = null
+            @Synchronized set(value) {
+                if (field != value) {
+                    field = value
+                    underlyingNetworkRevision.incrementAndGet()
+                }
+            }
+
+        private val underlyingNetworkRevision = java.util.concurrent.atomic.AtomicLong()
+        val underlyingNetworkGeneration: Long get() = underlyingNetworkRevision.get()
 
         var appVersionNameForDisplay = {
             var n = BuildConfig.VERSION_NAME

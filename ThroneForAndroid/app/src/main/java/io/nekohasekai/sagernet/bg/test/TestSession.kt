@@ -96,6 +96,17 @@ internal class TestSession(
     /** stop(): the core cancels the tests in flight, the sweep starts nothing new. */
     private val qualityRunner by lazy { QualityTestRunner(this) }
 
+    @Volatile var qualityPaused = false
+        private set
+
+    fun pauseQuality() {
+        if (kind != TestSpec.KIND_QUALITY) return
+        qualityPaused = true
+        stop()
+    }
+
+    fun qualityProgress(text: String) = notification.asset(text)
+
     fun stop() {
         cancelled = true
         if (kind == TestSpec.KIND_QUALITY) qualityRunner.cancel() else Mobile.stopTests()
@@ -299,21 +310,10 @@ internal class TestSession(
         }
     }
 
-    fun reportQuality(profile: ProxyEntity, report: QualityReport) {
-        val saved = try {
-            SagerDatabase.proxyDao.updateQualityScore(profile.id, profile.outboundJson, report.score ?: -1, report.details, report.gatewayWarning) > 0
-        } catch (e: SQLException) {
-            Logs.w(e)
-            false
-        }
-        val error = when {
-            !saved -> ERROR_ABORTED
-            report.score == null -> "Неполный замер"
-            report.score == 0 -> "Узел недоступен"
-            else -> ""
-        }
-        counted(error.isEmpty(), saved && error.isNotEmpty())
-        notifyClient { it.onServiceResult(profile.id, error) }
+    fun reportQuality(profileId: Long, report: QualityReport) {
+        val error = if (report.score == null) report.status.takeUnless { it == QualityStore.DONE } ?: "Неполный замер" else ""
+        counted(error.isEmpty(), error.isNotEmpty())
+        notifyClient { it.onServiceResult(profileId, error) }
     }
 
     /** applyServiceResult (TestRunner.cpp:232-242): an aborted check stores nothing and keeps the previous one. */

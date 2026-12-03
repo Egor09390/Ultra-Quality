@@ -9,6 +9,20 @@ import android.telephony.TelephonyManager
 import io.nekohasekai.sagernet.SagerNet
 
 internal object QualityEnvironment {
+    fun networkContext(context: Context, endpoint: String): String {
+        val cm = context.getSystemService(ConnectivityManager::class.java)
+        val network = SagerNet.underlyingNetwork ?: cm?.activeNetwork
+        val caps = cm?.getNetworkCapabilities(network)
+        val networkId = when {
+            caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true -> "wifi"
+            caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true -> "cellular"
+            caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true -> "ethernet"
+            else -> "unknown"
+        }
+        val power = context.getSystemService(PowerManager::class.java)?.isPowerSaveMode == true
+        return "$networkId:${network?.networkHandle ?: 0}:$power:$endpoint"
+    }
+
     @Suppress("DEPRECATION")
     fun describe(context: Context): String {
         val cm = context.getSystemService(ConnectivityManager::class.java)

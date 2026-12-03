@@ -3,6 +3,9 @@ package io.nekohasekai.sagernet.ui.profiles
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.bg.test.TestSpec
+import io.nekohasekai.sagernet.bg.test.QualityStore
+import io.nekohasekai.sagernet.database.GroupRepo
+import io.nekohasekai.sagernet.database.ProxyEntity
 import io.nekohasekai.sagernet.database.ProfileManager
 import io.nekohasekai.sagernet.ktx.snackbar
 import io.nekohasekai.sagernet.ui.ConfigurationFragment
@@ -23,6 +26,80 @@ internal object ProfileTests {
     fun startProfiles(host: ConfigurationFragment, kind: Int, ids: List<Long>, groupId: Long) {
         if (ids.isEmpty()) return
         confirmSpeed(host, kind, many = ids.size > 1) { TestSessionClient.startProfiles(kind, ids, groupId) }
+    }
+
+    fun qualityMenu(host: ConfigurationFragment, groupId: Long) {
+        host.launchIo {
+            val all = ProfileManager.getProfiles(GroupRepo.ids().flatMap(ProfileManager::memberIds).distinct())
+                .filter { it.type != "autoselector" }
+            val current = all.filter { it.groupId == groupId }
+            val previous = runCatching { QualityStore.load() }.getOrNull()
+            val candidates = all.map { row -> row to runCatching { QualityStore.summary(row) }.getOrNull()?.transport }
+            host.onUi {
+                val actions = linkedMapOf<String, () -> Unit>(
+                    "Быстро проверить группу (${current.size})" to { confirmQuality(host, current, false) },
+                    "Проверить все ${all.size}" to { confirmQuality(host, all, false) },
+                    "Глубоко проверить выбранные" to { pickQuality(host, candidates) },
+                    "Глубоко проверить все ${all.size}" to { confirmQuality(host, all, true) },
+                )
+                if (previous?.unfinished == true) {
+                    actions["Продолжить · ${previous.finished}/${previous.items.size}"] = {
+                        val ids = previous.items.filter {
+                            it.status in setOf(QualityStore.QUEUED, QualityStore.PREPARING, QualityStore.MEASURING)
+                        }.map { it.id }.toLongArray()
+                        report(host, TestSessionClient.start(TestSpec(TestSpec.KIND_QUALITY, ids,
+                            qualityDeep = previous.deep, qualityResume = true)))
+                    }
+                }
+                val state = previous?.let {
+                    val prefix = if (it.unfinished && it.status == QualityStore.QUEUED && !host.testState.running)
+                        "Предыдущий запуск прерван · " else ""
+                    prefix + it.progress()
+                }
+                MaterialAlertDialogBuilder(host.requireContext())
+                    .setTitle(listOfNotNull("Качество соединения", state).joinToString("\n"))
+                    .setItems(actions.keys.toTypedArray()) { _, index -> actions.values.elementAt(index)() }
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .show()
+            }
+        }
+    }
+
+    private fun pickQuality(host: ConfigurationFragment, profiles: List<Pair<ProxyEntity, Int?>>) {
+        if (profiles.isEmpty()) return
+        val best = profiles.mapNotNull { it.second }.maxOrNull()
+        val ordered = profiles.sortedByDescending { it.second ?: -1 }
+        val selected = BooleanArray(ordered.size) { i ->
+            val score = ordered[i].second
+            score == null || best == null || score >= best - 10
+        }
+        MaterialAlertDialogBuilder(host.requireContext())
+            .setTitle("Выберите профили для глубокого теста")
+            .setMultiChoiceItems(ordered.map { (profile, score) ->
+                "${profile.displayName()} · ${score?.let { "$it предварительно" } ?: "нет оценки"}"
+            }.toTypedArray(), selected) { _, index, checked -> selected[index] = checked }
+            .setPositiveButton(android.R.string.ok) { _, _ ->
+                confirmQuality(host, ordered.filterIndexed { index, _ -> selected[index] }.map { it.first }, true)
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun confirmQuality(host: ConfigurationFragment, profiles: List<ProxyEntity>, deep: Boolean) {
+        if (profiles.isEmpty()) return
+        val count = profiles.size
+        val from = (count * (if (deep) 90 else 15) + 59) / 60
+        val until = (count * (if (deep) 121 else 26) + 59) / 60
+        val traffic = if (deep) "${count * 4} МиБ" else "${count * 256} КиБ"
+        MaterialAlertDialogBuilder(host.requireContext())
+            .setTitle(if (deep) "Глубокая проверка" else "Быстрая проверка")
+            .setMessage("$count профилей · примерно $from–$until мин плюс подготовка · до $traffic прикладных данных")
+            .setPositiveButton(R.string.profiles_test_start) { _, _ ->
+                report(host, TestSessionClient.start(TestSpec(TestSpec.KIND_QUALITY,
+                    profiles.map { it.id }.toLongArray(), qualityDeep = deep)))
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
     }
 
     /** Speed tests of more than one profile ask first: they move a lot of data. */

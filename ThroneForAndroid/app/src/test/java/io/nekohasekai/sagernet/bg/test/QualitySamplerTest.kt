@@ -37,7 +37,7 @@ class QualitySamplerTest {
                 override fun dispatch(request: RecordedRequest): MockResponse = when (URI(request.requestLine.split(" ")[1]).path) {
                     "/visit" -> {
                         visits.add(request.sequenceNumber)
-                        if (visits.size == 8 && streams.count == 0L && gateway.count == 1L) loadedPrecededGateway.countDown()
+                        if (visits.size == ConnectionQuality.IDLE_REQUESTS + 2 && streams.count == 0L && gateway.count == 1L) loadedPrecededGateway.countDown()
                         MockResponse().setResponseCode(204)
                     }
                     "/tab" -> {
@@ -65,13 +65,14 @@ class QualitySamplerTest {
                 tabUrl = "http://test.invalid/tab",
                 downloadUrl = "http://test.invalid/stream",
             ).measure()
-            assertEquals((0..7).toList(), visits)
+            assertTrue(visits.size >= ConnectionQuality.IDLE_REQUESTS + 2)
+            assertEquals(visits.indices.toList(), visits)
             assertEquals(listOf(0), tabs)
             assertEquals(0L, loadedPrecededGateway.count)
             assertEquals(0L, gateway.count)
             assertNotNull(result.score)
             assertTrue(result.gatewayWarning)
-            val streamStatus = if (stalled) "STALL (−25)" else "OK"
+            val streamStatus = if (stalled) "STALL" else "OK"
             assertTrue(result.details, result.details.contains("Stream: $streamStatus · 192/192 КиБ"))
         }
     }

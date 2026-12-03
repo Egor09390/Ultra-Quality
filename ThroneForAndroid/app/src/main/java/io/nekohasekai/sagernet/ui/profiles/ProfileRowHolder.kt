@@ -17,6 +17,7 @@ import androidx.preference.PreferenceDataStore
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.card.MaterialCardView
 import io.nekohasekai.sagernet.R
+import io.nekohasekai.sagernet.bg.test.QualityStore
 import io.nekohasekai.sagernet.database.DataStore
 import io.nekohasekai.sagernet.database.ProxyEntity
 import io.nekohasekai.sagernet.database.SettingsRegistry
@@ -280,9 +281,14 @@ internal class ProfileRowHolder(view: View, private val adapter: ProfileListAdap
         }
         qualityScore.setOnClickListener { view ->
             boundProfile?.let { row ->
-                view.context.alert(row.qualityDetail.ifEmpty {
-                    "Оценка сохранена предыдущей версией. Запустите новый замер для разбивки."
-                }).tryToShow()
+                val quality = runCatching { QualityStore.summary(row) }.getOrNull()
+                quality?.let { summary ->
+                    val range = summary.reference?.let {
+                        "Ориентир $it/100 · ${summary.count} проверок · ${summary.min}–${summary.max} · ${summary.ageHours} ч назад" +
+                            if (summary.count < 3) " · предварительно" else ""
+                    }
+                    view.context.alert(listOfNotNull(range, summary.details).joinToString("\n\n")).tryToShow()
+                }
             }
         }
         result.setOnClickListener(showError)
@@ -312,12 +318,14 @@ internal class ProfileRowHolder(view: View, private val adapter: ProfileListAdap
         result.contentDescription = content.resultDescription
         result.alpha = if (content.resultDimmed) 0.5f else 1f
         result.isVisible = content.result.isNotEmpty()
-        qualityScore.isVisible = profile.qualityDetail.isNotEmpty() || profile.qualityScore in 1..100
-        qualityScore.text = if (qualityScore.isVisible) {
-            val score = if (profile.qualityScore < 0) "—/100"
-                else itemView.context.getString(R.string.connection_quality_score, profile.qualityScore)
-            if (profile.qualityGatewayWarning) "$score ⚠" else score
-        } else ""
+        val quality = runCatching { QualityStore.summary(profile) }.getOrNull()
+        qualityScore.isVisible = quality != null
+        qualityScore.text = if (quality == null) "" else listOfNotNull(
+            if (quality.severe) "🔴" else null,
+            quality.latest?.let { "Сейчас $it" },
+            quality.reference?.let { "Ориентир $it" + if (quality.count < 3) " · предварительно" else "" },
+            if (quality.latest == null) quality.transport?.let { "$it предварительно" } ?: "Замер неполный" else null,
+        ).joinToString(" · ")
         testProgress.isVisible = content.testing
         traffic.text = content.traffic
         traffic.contentDescription = content.trafficDescription

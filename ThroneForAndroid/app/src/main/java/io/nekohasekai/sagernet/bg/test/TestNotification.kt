@@ -39,10 +39,12 @@ internal class TestNotification(private val session: TestSession) {
 
     fun start() {
         val receiver = object : BroadcastReceiver() {
-            override fun onReceive(context: Context, intent: Intent) = TestEngine.stop()
+            override fun onReceive(context: Context, intent: Intent) {
+                if (intent.action == ACTION_PAUSE) session.pauseQuality() else TestEngine.stop()
+            }
         }
         try {
-            ContextCompat.registerReceiver(app, receiver, IntentFilter(ACTION_STOP), ContextCompat.RECEIVER_NOT_EXPORTED)
+            ContextCompat.registerReceiver(app, receiver, IntentFilter(ACTION_STOP).apply { addAction(ACTION_PAUSE) }, ContextCompat.RECEIVER_NOT_EXPORTED)
             this.receiver = receiver
         } catch (e: Exception) {
             Logs.w(e)
@@ -138,11 +140,19 @@ internal class TestNotification(private val session: TestSession) {
             .setCategory(NotificationCompat.CATEGORY_PROGRESS)
             .setContentIntent(SagerNet.configureIntent(app))
             .addAction(R.drawable.ic_notification_stop, app.getText(R.string.stop), stop)
+            .apply {
+                if (session.kind == TestSpec.KIND_QUALITY) {
+                    val pause = PendingIntent.getBroadcast(app, 0, Intent(ACTION_PAUSE).setPackage(app.packageName),
+                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+                    addAction(R.drawable.ic_notification_stop, "Пауза", pause)
+                }
+            }
             .build()
     }
 
     companion object {
         const val REASON = "tests"
+        private const val ACTION_PAUSE = "io.nekohasekai.sagernet.QUALITY_PAUSE"
         private const val ACTION_STOP = "io.nekohasekai.sagernet.TEST_STOP"
         private const val REFRESH_MS = 1000L
         private const val WARNING_TAG = "tests"
