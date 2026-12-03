@@ -9,12 +9,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: quality-23-${{ github.ref }}
+  group: quality-23-${{ github.sha }}
   cancel-in-progress: true
 
 jobs:
   build:
     runs-on: ubuntu-24.04
+    timeout-minutes: 35
     env:
       UPDATE_SIGNER_SHA256: 16ae8140f4e64e5cd4819a0c06365a55e938e2f1a396ea7fab71efed2cd8e6dd
     steps:

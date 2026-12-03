@@ -348,8 +348,16 @@ internal class QualityStream(
         for (gap in trace.gaps) appendLine("${gap.fromMs} мс · пауза ${gap.durationMs} мс · ${direction(gap.direction)} · " +
             if (gap.recovered) "восстановлено" else "нет восстановления")
         for (update in trace.events + trace.commands) {
-            val channel = if (update in trace.events) "seq" else "nonce"
-            appendLine("${update.expectedMs} мс · $channel ${update.id} · ${update.appliedMs?.let { "$it мс" } ?: "потеря"} · ${update.delivery}")
+            val event = update in trace.events
+            val channel = if (event) "seq" else "nonce"
+            val ack = if (event) "" else commands[update.id]?.ack?.let { " · ACK $it мс" } ?: " · без ACK"
+            val status = when (update.delivery) {
+                QualityTrace.Delivery.ON_TIME -> "вовремя"
+                QualityTrace.Delivery.LATE -> "поздно"
+                QualityTrace.Delivery.REPLAYED -> "восполнено"
+                QualityTrace.Delivery.MISSING -> "потеря"
+            }
+            appendLine("${update.expectedMs} мс · $channel ${update.id}$ack · ${update.appliedMs?.let { "$it мс" } ?: "—"} · $status")
         }
         for (duplicate in trace.duplicateEvents) appendLine("${duplicate.clientMs} мс · повтор seq ${duplicate.seq}")
         synchronized(entries) { entries.forEach { appendLine(it) } }

@@ -24,16 +24,45 @@ internal object QualityStore {
     const val BUDGET = "лимит серии"
     private const val WEEK = 7 * 24 * 60 * 60 * 1000L
     private const val MAX_ROWS = 1200
+    private val activeStates = setOf(QUEUED, PREPARING, MEASURING)
 
     data class Entry(val id: Long, val revision: String, var status: String = QUEUED, var attempts: Int = 0)
     data class Sweep(
         val id: String, val seed: Long, val deep: Boolean, val endpoint: String, val maxBytes: Long,
         val items: MutableList<Entry>, var used: Long = 0L, var status: String = QUEUED,
+        var completedMs: Long = 0L, var timedProfiles: Int = 0,
     ) {
         val limit: Long get() = if (deep) 4 * 1024 * 1024L else 256 * 1024L
-        val finished: Int get() = items.count { it.status !in setOf(QUEUED, PREPARING, MEASURING) }
+        val finished: Int get() = items.count { it.status !in activeStates }
         val unfinished: Boolean get() = finished < items.size && status != CANCELLED
-        fun progress() = "$status · $finished/${items.size} · ${items.size - finished} осталось · ${used / 1024} КиБ"
+        val etaMinutes: Long get() {
+            val perProfile = if (timedProfiles == 0) (if (deep) 105_000L else 20_000L) else completedMs / timedProfiles
+            return ((items.size - finished) * (perProfile + 350) + 59_999) / 60_000
+        }
+
+        fun restorePending() {
+            items.filter { it.status == PREPARING || it.status == MEASURING }.forEach { it.status = QUEUED }
+            status = QUEUED
+        }
+
+        fun start(entry: Entry) {
+            check(entry.status == QUEUED && used + limit <= maxBytes)
+            entry.status = PREPARING
+            used += limit
+        }
+
+        fun settle(entry: Entry, bytes: Long) {
+            if (entry.status == PREPARING || entry.status == MEASURING) used -= limit - bytes.coerceIn(0L, limit)
+        }
+
+        fun progress() = "$status · $finished/${items.size} · ${items.size - finished} осталось · ${used / 1024} КиБ · ≈ $etaMinutes мин"
+
+        fun toJson() = JSONObject().put("id", id).put("seed", seed)
+            .put("deep", deep).put("endpoint", endpoint).put("limit", maxBytes)
+            .put("used", used).put("status", status).put("completedMs", completedMs).put("timedProfiles", timedProfiles)
+            .put("items", JSONArray(items.map {
+                JSONObject().put("id", it.id).put("rev", it.revision).put("status", it.status).put("tries", it.attempts)
+            }))
     }
 
     data class Summary(
@@ -80,24 +109,21 @@ internal object QualityStore {
         return Sweep(UUID.randomUUID().toString(), seed, deep, endpoint, entries.size * limit, entries)
     }
 
-    fun load(): Sweep? = read().optJSONObject("queue")?.let { json ->
+    fun load(): Sweep? = read().optJSONObject("queue")?.let(::decodeSweep)
+
+    fun decodeSweep(json: JSONObject): Sweep =
         Sweep(
             json.getString("id"), json.getLong("seed"), json.getBoolean("deep"), json.getString("endpoint"),
             json.getLong("limit"), json.getJSONArray("items").objects().map {
                 Entry(it.getLong("id"), it.getString("rev"), it.getString("status"), it.optInt("tries"))
             }.toMutableList(), json.getLong("used"), json.getString("status"),
+            json.optLong("completedMs"), json.optInt("timedProfiles"),
         )
-    }
 
     @Synchronized
     fun save(sweep: Sweep, entry: Entry? = null, report: QualityReport? = null, context: String = "") {
         val root = JSONObject(read().toString())
-        root.put("queue", JSONObject().put("id", sweep.id).put("seed", sweep.seed)
-            .put("deep", sweep.deep).put("endpoint", sweep.endpoint).put("limit", sweep.maxBytes)
-            .put("used", sweep.used).put("status", sweep.status)
-            .put("items", JSONArray(sweep.items.map {
-                JSONObject().put("id", it.id).put("rev", it.revision).put("status", it.status).put("tries", it.attempts)
-            })))
+        root.put("queue", sweep.toJson())
         if (entry != null && report != null) {
             val now = System.currentTimeMillis()
             val records = root.optJSONArray("results").objects().filter {

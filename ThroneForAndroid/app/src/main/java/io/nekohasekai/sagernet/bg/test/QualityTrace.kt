@@ -87,7 +87,7 @@ internal object QualityTrace {
         val gaps = (gaps(updates, endMs, freezeMs) +
             gaps(commandUpdates, endMs, freezeMs)).sortedBy { it.fromMs }
         val confirmed = serverJournalVerified && updates.isNotEmpty() && commandUpdates.isNotEmpty() &&
-            updates.any { it.appliedMs != null } && commandUpdates.any { it.appliedMs != null }
+            (updates.any { it.appliedMs != null } || commandUpdates.any { it.appliedMs != null })
         if (!confirmed) return Result(null, updates, commandUpdates, gaps, duplicates, null, null)
 
         val delivery = 40.0 * minOf(onTimeShare(updates), onTimeShare(commandUpdates))
@@ -114,23 +114,32 @@ internal object QualityTrace {
         updates.count { it.delivery == Delivery.ON_TIME }.toDouble() / updates.size
 
     private fun gaps(updates: List<Update>, endMs: Long, limit: Long): List<Gap> {
+        val ordered = updates.sortedBy { it.expectedMs }
+        val firstLaterArrival = arrayOfNulls<Long>(ordered.size)
+        for (i in ordered.indices.reversed()) {
+            val next = ordered.getOrNull(i + 1)?.appliedMs
+            val later = firstLaterArrival.getOrNull(i + 1)
+            firstLaterArrival[i] = listOfNotNull(next, later).minOrNull()
+        }
         val gaps = ArrayList<Gap>()
         var outstanding: Gap? = null
-        for (update in updates.sortedBy { it.expectedMs }) {
-            val stop = update.appliedMs ?: endMs
+        for ((i, update) in ordered.withIndex()) {
+            // Applying a later snapshot restores progress, even if the older message never arrives.
+            val recoveredAt = listOfNotNull(update.appliedMs, firstLaterArrival[i]).minOrNull()
+            val stop = recoveredAt?.coerceAtMost(endMs) ?: endMs
             if (stop - update.expectedMs <= limit) continue
             val previous = outstanding
             if (previous == null || previous.untilMs < update.expectedMs) {
                 previous?.let(gaps::add)
-                outstanding = Gap(update.expectedMs, stop, update.appliedMs != null, update.direction)
+                outstanding = Gap(update.expectedMs, stop, recoveredAt != null && recoveredAt <= endMs, update.direction)
             } else {
-                val latest = maxOf(previous.untilMs, stop)
                 val direction = if (previous.direction == update.direction) update.direction else Direction.UNKNOWN
-                outstanding = previous.copy(
-                    untilMs = latest,
-                    recovered = previous.recovered && update.appliedMs != null,
-                    direction = direction,
-                )
+                val recovered = when {
+                    stop > previous.untilMs -> recoveredAt != null && recoveredAt <= endMs
+                    stop == previous.untilMs -> previous.recovered || recoveredAt != null && recoveredAt <= endMs
+                    else -> previous.recovered
+                }
+                outstanding = previous.copy(untilMs = maxOf(previous.untilMs, stop), recovered = recovered, direction = direction)
             }
         }
         outstanding?.let(gaps::add)

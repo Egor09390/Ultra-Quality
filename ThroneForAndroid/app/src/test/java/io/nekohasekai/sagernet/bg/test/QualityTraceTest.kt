@@ -26,7 +26,7 @@ class QualityTraceTest {
         for (seed in 0..19) {
             val delay = 5000L + seed * 263
             val received = arrivals(seed).map {
-                if (it.seq in 20L..24L) it.copy(clientMs = 19_400 + delay + it.seq) else it
+                if (it.clientMs in 19_000L..(19_400 + delay)) it.copy(clientMs = 19_400 + delay + it.seq) else it
             }
             val report = report(received)
             assertTrue(report.gaps.any { it.durationMs >= 5000 && it.recovered })
@@ -42,8 +42,13 @@ class QualityTraceTest {
         val report = report(received + QualityTrace.Arrival(6, 13_000, true))
         assertEquals(QualityTrace.Delivery.REPLAYED, report.events.single { it.id == "6" }.delivery)
         assertEquals(1, report.duplicateEvents.size)
-        assertEquals(1, report.gaps.size)
-        assertTrue(report.gaps.single().recovered)
+        assertTrue(report.gaps.isEmpty())
+    }
+
+    @Test fun isolatedLossIsVisibleWithoutAFalseFreeze() {
+        val result = report(arrivals(0).filter { it.seq != 15L })
+        assertEquals(QualityTrace.Delivery.MISSING, result.events.single { it.id == "15" }.delivery)
+        assertTrue(result.gaps.isEmpty())
     }
 
     @Test fun unresolvedLossAndUnverifiedEndpointStayDistinct() {

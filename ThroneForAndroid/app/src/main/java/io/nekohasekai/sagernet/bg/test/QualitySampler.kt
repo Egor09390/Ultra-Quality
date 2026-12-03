@@ -43,7 +43,9 @@ internal class QualitySampler(
     private val credential = Credentials.basic(username, password)
     private val baseline = head(cloudflareUrl)
     private val tab = head(tabUrl)
-    private val gateway = head(gatewayUrl)
+    private val gateway = gatewayUrl.toHttpUrlOrNull()?.takeIf {
+        it.username.isEmpty() && it.password.isEmpty() && it.query == null && it.fragment == null
+    }?.let { head(it.toString()) }
     private val download = Request.Builder().url(downloadUrl).header("Accept-Encoding", "identity").build()
     private val activeCalls = ConcurrentHashMap.newKeySet<Call>()
     @Volatile private var cancelled = false
@@ -72,7 +74,7 @@ internal class QualitySampler(
                 val probe = if (index > 0 && timeLeft() < 50 * NS_PER_MS) {
                     QualityTiming.skipped
                 } else {
-                    if (index > 0) delay(if (dwellMs > 0) 600 else 50)
+                    if (index > 0) delay(if (controlUrl.isNotBlank()) 420 else if (dwellMs > 0) 600 else 50)
                     latency(visitClient, baseline, 1500)
                 }
                 val reused = previous != null && previous === acquired
@@ -277,20 +279,24 @@ internal class QualitySampler(
         }
     }
 
-    private fun gatewayProbe(client: OkHttpClient): GatewayProbe = try {
-        call(client, gateway, 2000) {
-            when (it.code) {
-                403, 429, 503 -> GatewayProbe("HTTP ${it.code} · ${gateway.url.host}", restricted = true)
-                in 200..399 -> GatewayProbe("OK")
-                else -> GatewayProbe("HTTP ${it.code} · ${gateway.url.host}")
+    private fun gatewayProbe(client: OkHttpClient): GatewayProbe {
+        val request = gateway ?: return GatewayProbe("Проверка URL недоступна")
+        val host = request.url.host
+        return try {
+            call(client, request, 2000) {
+                when (it.code) {
+                    403, 429, 503 -> GatewayProbe("HTTP ${it.code} · $host", restricted = true)
+                    in 200..399 -> GatewayProbe("OK · $host")
+                    else -> GatewayProbe("HTTP ${it.code} · $host")
+                }
             }
+        } catch (_: BudgetExpired) {
+            GatewayProbe("Лимит времени · $host")
+        } catch (_: InterruptedIOException) {
+            GatewayProbe("Таймаут · $host")
+        } catch (_: IOException) {
+            GatewayProbe("Ошибка соединения · $host")
         }
-    } catch (_: BudgetExpired) {
-        GatewayProbe("не измерен · лимит времени")
-    } catch (_: InterruptedIOException) {
-        GatewayProbe("Таймаут · ${gateway.url.host}")
-    } catch (_: IOException) {
-        GatewayProbe("Ошибка соединения · ${gateway.url.host}")
     }
 
     private companion object {

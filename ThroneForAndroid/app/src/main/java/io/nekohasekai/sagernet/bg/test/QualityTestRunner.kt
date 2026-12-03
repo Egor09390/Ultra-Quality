@@ -43,9 +43,7 @@ internal class QualityTestRunner(private val session: TestSession) {
     suspend fun run(profiles: List<ProxyEntity>) {
         val sweep = if (session.spec.qualityResume) QualityStore.load()?.takeIf { it.unfinished } ?: return
             else QualityStore.create(profiles, session.spec.qualityDeep, DataStore.qualityControlUrl)
-        sweep.items.filter { it.status == QualityStore.PREPARING || it.status == QualityStore.MEASURING }
-            .forEach { it.status = QualityStore.QUEUED }
-        sweep.status = QualityStore.QUEUED
+        sweep.restorePending()
         QualityStore.save(sweep)
         session.qualityProgress(progress(sweep, QualityStore.QUEUED))
         val wakeLock = app.getSystemService(PowerManager::class.java)
@@ -70,22 +68,20 @@ internal class QualityTestRunner(private val session: TestSession) {
                 }
                 val context = QualityEnvironment.networkContext(app, sweep.endpoint)
                 val environment = QualityEnvironment.describe(app)
+                val began = SystemClock.elapsedRealtime()
                 val result = queue.withPermit {
                     delay((nextProfileAt - SystemClock.elapsedRealtime()).coerceAtLeast(0))
                     if (session.cancelled) return@withPermit stopReport(QualityStore.CANCELLED)
-                    entry.status = QualityStore.PREPARING
-                    sweep.used += sweep.limit
+                    sweep.start(entry)
                     QualityStore.save(sweep)
                     session.qualityProgress(progress(sweep, entry.status))
                     try {
-                        val generation = SagerNet.underlyingNetworkGeneration
-                        val result = measure(profile, sweep, generation) {
+                        val result = measure(profile, sweep) {
                             entry.status = QualityStore.MEASURING
                             QualityStore.save(sweep)
                             session.qualityProgress(progress(sweep, entry.status))
                         }
-                        if (generation != SagerNet.underlyingNetworkGeneration) stopReport(QualityStore.NETWORK)
-                            .copy(bytes = result.bytes.takeIf { it > 0 } ?: sweep.limit)
+                        if (result.status == QualityStore.NETWORK) result.copy(bytes = sweep.limit)
                         else result
                     } catch (e: CancellationException) {
                         if (!session.cancelled) throw e
@@ -98,7 +94,7 @@ internal class QualityTestRunner(private val session: TestSession) {
                         nextProfileAt = SystemClock.elapsedRealtime() + 350
                     }
                 }
-                if (entry.status != QualityStore.QUEUED) sweep.used -= sweep.limit - result.bytes.coerceIn(0L, sweep.limit)
+                sweep.settle(entry, result.bytes)
                 if (session.cancelled) {
                     entry.status = QualityStore.QUEUED
                     QualityStore.save(sweep)
@@ -114,6 +110,8 @@ internal class QualityTestRunner(private val session: TestSession) {
                 val complete = if (current == null || QualityStore.revision(current) != entry.revision)
                     stopReport(QualityStore.REVISED) else result.copy(details = result.details + "\n" + environment)
                 entry.status = complete.status
+                sweep.completedMs += SystemClock.elapsedRealtime() - began
+                sweep.timedProfiles++
                 QualityStore.save(sweep, entry, complete, context)
                 session.reportQuality(entry.id, complete)
                 if (complete.status == QualityStore.NETWORK) {
@@ -137,25 +135,24 @@ internal class QualityTestRunner(private val session: TestSession) {
     }
 
     private fun progress(sweep: QualityStore.Sweep, phase: String): String {
-        val remaining = sweep.items.size - sweep.finished
-        val estimate = (remaining * (if (sweep.deep) 105 else 20) + 59) / 60
-        return "$phase · ${sweep.finished}/${sweep.items.size} · ${sweep.used / 1024} КиБ с резервом · ≈ $estimate мин"
+        return "$phase · ${sweep.finished}/${sweep.items.size} · ${sweep.used / 1024} КиБ с резервом · ≈ ${sweep.etaMinutes} мин"
     }
 
     private suspend fun measure(
         profile: ProxyEntity,
         sweep: QualityStore.Sweep,
-        generation: Long,
         measuring: () -> Unit,
     ): QualityReport {
         val ports = PortLease()
         var instance: Instance? = null
         var prep = ""
+        var generation = 0L
         try {
             val test = withTimeoutOrNull(10_000) {
                 val preparationStarted = SystemClock.elapsedRealtime()
                 while (SagerNet.underlyingNetwork == null && !session.cancelled) delay(100)
                 val networkReady = SystemClock.elapsedRealtime()
+                generation = SagerNet.underlyingNetworkGeneration
                 val network = SagerNet.underlyingNetwork ?: return@withTimeoutOrNull null
                 val generated = CoreConfigs.buildTest(listOf(profile.id), ports)
                 if (!generated.ok || generated.skipped.containsKey(profile.id)) return@withTimeoutOrNull null
@@ -214,7 +211,8 @@ internal class QualityTestRunner(private val session: TestSession) {
                 }
                 try {
                     val report = probe.await()
-                    report.copy(details = "$prep\n${report.details}")
+                    if (generation != SagerNet.underlyingNetworkGeneration) stopReport(QualityStore.NETWORK)
+                    else report.copy(details = "$prep\n${report.details}")
                 } catch (e: CancellationException) {
                     if (generation != SagerNet.underlyingNetworkGeneration) stopReport(QualityStore.NETWORK)
                     else throw e
