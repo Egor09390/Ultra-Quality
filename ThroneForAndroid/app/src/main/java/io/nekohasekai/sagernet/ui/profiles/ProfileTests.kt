@@ -34,13 +34,15 @@ internal object ProfileTests {
                 .filter { it.type != "autoselector" }
             val current = all.filter { it.groupId == groupId }
             val previous = runCatching { QualityStore.load() }.getOrNull()
-            val candidates = all.map { row -> row to runCatching { QualityStore.summary(row) }.getOrNull()?.transport }
+            val results = all.map { row -> row to runCatching { QualityStore.summary(row) }.getOrNull() }
+            val candidates = results.map { (row, summary) -> row to summary?.transport }
             host.onUi {
                 val actions = linkedMapOf<String, () -> Unit>(
                     "Быстро проверить группу (${current.size})" to { confirmQuality(host, current, false) },
                     "Проверить все ${all.size}" to { confirmQuality(host, all, false) },
                     "Глубоко проверить выбранные" to { pickQuality(host, candidates) },
                     "Глубоко проверить все ${all.size}" to { confirmQuality(host, all, true) },
+                    "Сравнить глубокие замеры" to { compareQuality(host, results) },
                 )
                 if (previous?.unfinished == true) {
                     actions["Продолжить · ${previous.finished}/${previous.items.size}"] = {
@@ -63,6 +65,41 @@ internal object ProfileTests {
                     .show()
             }
         }
+    }
+
+    private fun compareQuality(host: ConfigurationFragment, profiles: List<Pair<ProxyEntity, QualityStore.Summary?>>) {
+        val ranked = profiles.mapNotNull { (profile, result) ->
+            val score = result?.reference ?: return@mapNotNull null
+            Triple(profile, result, score)
+        }.sortedByDescending { it.third }
+        val blocks = mutableListOf<MutableList<Triple<ProxyEntity, QualityStore.Summary, Int>>>()
+        for (row in ranked) {
+            val group = blocks.lastOrNull()
+            if (group != null && group.first().third - row.third <= 3) group.add(row)
+            else blocks.add(mutableListOf(row))
+        }
+        val text = if (blocks.isEmpty()) {
+            "Подтверждённых глубоких замеров в текущем контексте сети нет."
+        } else blocks.mapIndexed { index, rows ->
+            val low = rows.last().third
+            val high = rows.first().third
+            val range = if (low == high) "$high" else "$low–$high"
+            val names = rows.sortedBy { it.first.displayName() }.joinToString("\n") { (profile, result) ->
+                val note = when {
+                    result.severe -> " · 🔴 недавний обрыв"
+                    result.count < 3 -> " · предварительно"
+                    index == 0 -> " · рекомендуемый"
+                    else -> ""
+                }
+                "${profile.displayName()}$note"
+            }
+            "$range/100\n$names"
+        }.joinToString("\n\n")
+        MaterialAlertDialogBuilder(host.requireContext())
+            .setTitle("Ориентиры профилей")
+            .setMessage(text)
+            .setPositiveButton(android.R.string.ok, null)
+            .show()
     }
 
     private fun pickQuality(host: ConfigurationFragment, profiles: List<Pair<ProxyEntity, Int?>>) {
