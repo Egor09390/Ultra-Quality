@@ -1,0 +1,248 @@
+name: Verify native Android quality.23 runtime
+
+on:
+  push:
+    branches: [quality-23-native-smoke]
+
+permissions:
+  contents: read
+
+jobs:
+  native-quality-test:
+    if: github.repository == 'Egor09390/Ultra-Quality'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      UPDATE_SIGNER_SHA256: 16ae8140f4e64e5cd4819a0c06365a55e938e2f1a396ea7fab71efed2cd8e6dd
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 75960f7bc28a01259222f1e152211fa6b03d550e
+          persist-credentials: false
+      - name: Stage the verified Android source
+        run: |
+          test "$(git rev-parse HEAD)" = 75960f7bc28a01259222f1e152211fa6b03d550e
+          git archive HEAD:ThroneForAndroid | tar -x
+          sed -i 's/^PACKAGE_NAME=.*/PACKAGE_NAME=com.nb4a.throne.quality.debug/' nb4a.properties
+      - name: Build the same release variant
+        uses: ./.github/actions/android-build
+        with:
+          tasks: app:assembleOssRelease --max-workers=1
+          channel: stable
+          build-number: '999'
+          sign: 'false'
+      - name: Prepare the local x86_64 test package and script
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          apks=(app/build/outputs/apk/oss/release/*x86_64*unsigned.apk)
+          test "${#apks[@]}" -eq 1
+          trap 'rm -f "$RUNNER_TEMP/q23-test.p12"' EXIT
+          keytool -genkeypair -keystore "$RUNNER_TEMP/q23-test.p12" -storetype PKCS12 \
+            -storepass android -keypass android -alias q23smoke -dname CN=Quality23Emulator \
+            -keyalg RSA -keysize 2048 -validity 1
+          signer="$ANDROID_HOME/build-tools/35.0.1/apksigner"
+          "$signer" sign --ks "$RUNNER_TEMP/q23-test.p12" --ks-pass pass:android --ks-key-alias q23smoke \
+            --out candidate-x86_64.apk "${apks[0]}"
+          "$signer" verify candidate-x86_64.apk
+          sudo tee /etc/udev/rules.d/99-kvm.rules >/dev/null <<'RULE'
+          KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"
+          RULE
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          cat > "$RUNNER_TEMP/quality-23-upgrade.py" <<'PY'
+          import json
+          import os
+          import re
+          import sqlite3
+          import subprocess
+          import tempfile
+          import time
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          pkg = "com.nb4a.throne.quality.debug"
+          main = pkg + "/io.nekohasekai.sagernet.ui.MainActivity"
+          app_dir = "/data/user/0/" + pkg
+          fixtures = ["Q23-upgrade-fixture-A", "Q23-upgrade-fixture-B", "Q23-upgrade-fixture-C"]
+
+          def adb(*args, timeout=120):
+              return subprocess.check_output(["adb", *args], text=True, stderr=subprocess.STDOUT, timeout=timeout)
+
+          def snapshot():
+              adb("shell", "uiautomator", "dump", "/sdcard/q23-window.xml", timeout=15)
+              return ET.fromstring(adb("exec-out", "cat", "/sdcard/q23-window.xml", timeout=10))
+
+          def wait_for(description, condition, seconds=40):
+              deadline = time.monotonic() + seconds
+              last = None
+              while time.monotonic() < deadline:
+                  try:
+                      result = condition()
+                      if result is not None and result is not False:
+                          return result
+                  except (ET.ParseError, ValueError, subprocess.SubprocessError) as error:
+                      last = error
+                  time.sleep(1)
+              try:
+                  print("UI on failure:", [(n.get("text"), n.get("content-desc"), n.get("resource-id"))
+                        for n in snapshot().iter("node") if n.get("text") or n.get("content-desc")], flush=True)
+              except Exception:
+                  pass
+              try:
+                  app_package = adb("shell", "dumpsys", "package", pkg, timeout=10)
+                  uid = re.search(r"\buserId=(\d+)", app_package)
+                  if uid:
+                      print("Application logcat:", adb("logcat", "-d", "--uid=" + uid.group(1),
+                            "-t", "500", timeout=18), flush=True)
+                  print("Crash logcat:", adb("logcat", "-d", "-b", "crash", "-t", "150", timeout=10), flush=True)
+                  print("Background process:", adb("shell", "pidof", pkg + ":bg", timeout=10), flush=True)
+              except subprocess.SubprocessError as error:
+                  print("Diagnostics:", str(error), flush=True)
+              raise AssertionError(f"{description}; last transient error: {last}")
+
+          def node(tree, *, label=None, rid=None):
+              return next((n for n in tree.iter("node") if
+                  (label is not None and label in (n.get("text"), n.get("content-desc"))) or
+                  (rid is not None and n.get("resource-id", "").endswith(rid))), None)
+
+          def tap(item):
+              a, b, c, d = map(int, re.findall(r"\d+", item.get("bounds")))
+              assert a < c and b < d
+              adb("shell", "input", "tap", str((a + c) // 2), str((b + d) // 2))
+
+          def click(label=None, rid=None):
+              tap(wait_for(label or rid, lambda: node(snapshot(), label=label, rid=rid)))
+
+          def profiles_toolbar():
+              tree = snapshot()
+              if node(tree, label="Pixel Launcher isn't responding") is not None:
+                  close = node(tree, rid="android:id/aerr_close")
+                  if close is not None:
+                      tap(close)
+                  adb("shell", "am", "force-stop", "com.google.android.apps.nexuslauncher")
+                  adb("shell", "am", "start", "-W", "-a", "android.intent.action.MAIN", "-n", main)
+                  return None
+              if node(tree, label="Оставлять Ultra запущенным") is not None:
+                  decline = node(tree, rid="android:id/button2")
+                  if decline is not None:
+                      tap(decline)
+                  return None
+              toolbar = node(tree, rid="/action_misc")
+              return toolbar if toolbar is not None else node(tree, label="Другие параметры")
+
+          def visible_fixtures():
+              labels = {n.get("text") for n in snapshot().iter("node")
+                        if n.get("resource-id", "").endswith("/profile_name")}
+              return all(name in labels or f"10.0.2.2:{10808 + i}" in labels
+                         for i, name in enumerate(fixtures))
+
+          def version(expected):
+              output = adb("shell", "dumpsys", "package", pkg)
+              assert re.search(r"\bversionCode=" + expected + r"\b", output), expected
+
+          def database_copy():
+              folder = Path(tempfile.mkdtemp(prefix="q23-db-"))
+              db = folder / "profiles.db"
+              adb("pull", db_device, str(db))
+              try:
+                  adb("pull", db_device + "-wal", str(db) + "-wal")
+              except subprocess.CalledProcessError as error:
+                  assert "No such file" in error.output, error.output
+              return db
+
+          def profile_rows():
+              with sqlite3.connect(database_copy()) as cx:
+                  return cx.execute("select id, gid, user_order, type, name, outbound_json "
+                                    "from profiles where name like 'Q23-upgrade-fixture-%' order by id").fetchall()
+
+          def seed_profiles():
+              db = database_copy()
+              with sqlite3.connect(db) as cx:
+                  cx.execute("PRAGMA foreign_keys = ON")
+                  row = cx.execute("select id from groups order by display_order, id limit 1").fetchone()
+                  assert row, "The installed baseline did not initialize its default group"
+                  gid = row[0]
+                  for i, name in enumerate(fixtures):
+                      outbound = json.dumps({"name": name, "type": "socks", "server": "10.0.2.2",
+                                             "server_port": 10808 + i, "version": 5},
+                                            sort_keys=True, separators=(",", ":"))
+                      cx.execute("insert into profiles(type,name,gid,user_order,outbound_json) values(?,?,?,?,?)",
+                                 ("socks", name, gid, i, outbound))
+                  cx.commit()
+                  assert cx.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+                  cx.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+                  cx.execute("PRAGMA journal_mode=DELETE").fetchall()
+              staged = "/data/local/tmp/q23-seed.db"
+              adb("push", str(db), staged)
+              adb("shell", f"cat {staged} > {db_device} && rm -f {db_device}-wal {db_device}-shm {staged}")
+
+          def queue():
+              try:
+                  return json.loads(adb("exec-out", "cat", app_dir + "/files/quality-23.json"))["queue"]
+              except (subprocess.SubprocessError, ValueError, KeyError):
+                  return {}
+
+          abi = adb("shell", "getprop", "ro.product.cpu.abi").strip()
+          assert abi == "x86_64", abi
+          print("Native emulator ABI: " + abi, flush=True)
+          adb("root")
+          adb("wait-for-device")
+          assert adb("shell", "id", "-u").strip() == "0"
+          adb("shell", "input", "keyevent", "82")
+          adb("shell", "wm", "size", "540x1170")
+          adb("shell", "wm", "density", "230")
+          adb("shell", "am", "force-stop", "com.google.android.apps.nexuslauncher")
+          adb("install", "-g", "candidate-x86_64.apk")
+          version("136999")
+          adb("shell", "am", "start", "-W", "-a", "android.intent.action.MAIN", "-n", main)
+          wait_for("Profiles toolbar on the native x86_64 emulator", profiles_toolbar, seconds=75)
+          adb("shell", "am", "force-stop", pkg)
+          db_device = next((p for p in (app_dir + "/databases/sager_net.db",
+                "/data/user_de/0/" + pkg + "/databases/sager_net.db")
+                if subprocess.run(["adb", "shell", "test", "-f", p]).returncode == 0), None)
+          assert db_device, "Profile database was not created"
+          seed_profiles()
+          before = profile_rows()
+          assert [x[4] for x in before] == fixtures
+          adb("shell", "am", "start", "-W", "-a", "android.intent.action.MAIN", "-n", main)
+          wait_for("Profiles toolbar after seeding", profiles_toolbar, seconds=75)
+          wait_for("All three fixture profiles are visible", visible_fixtures)
+
+          click(rid="/action_misc")
+          click("Тест")
+          click("Качество соединения")
+          click("Проверить все 3")
+          click("Запустить", rid="android:id/button1")
+          ids = {row[0] for row in before}
+          def queue_started():
+              item = queue()
+              return item if {row["id"] for row in item.get("items", [])} == ids else None
+          started = wait_for("Quality run persisted all three profiles", queue_started, seconds=40)
+          assert started["deep"] is False
+
+          def finished():
+              item = queue()
+              return item if item.get("status") == "завершено" else None
+          completed = wait_for("Quick sweep finished on the emulator", finished, seconds=175)
+          statuses = [row["status"] for row in completed["items"]]
+          assert statuses == ["завершено"] * 3, statuses
+          print(f"Quality 23 quick sweep completed 3/3 fixture profiles, {completed['used']} application bytes", flush=True)
+          summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary:
+              with open(summary, "a", encoding="utf-8") as out:
+                  out.write("Native x86_64 Android 15 runtime check using the exact quality.23 source. ")
+                  out.write("The quick queue completed all three synthetic profiles.\n")
+          PY
+      - name: Exercise the quick quality queue on native x86_64
+        uses: reactivecircus/android-emulator-runner@4c44018e59b437e86cdfc41da381398f93ed8808
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_5
+          emulator-boot-timeout: 480
+          emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -camera-front none
+          disable-animations: true
+          script: python3 "$RUNNER_TEMP/quality-23-upgrade.py"
