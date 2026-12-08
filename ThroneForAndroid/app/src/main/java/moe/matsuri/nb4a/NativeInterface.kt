@@ -7,7 +7,9 @@ import android.content.Intent
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.Build
+import android.os.ParcelFileDescriptor
 import android.os.Process
+import io.nekohasekai.sagernet.Key
 import android.system.OsConstants
 import androidx.core.app.NotificationCompat
 import androidx.core.net.toUri
@@ -52,8 +54,21 @@ class NativeInterface : PlatformInterface {
     // Test boxes run in this process while no VPN service exists; their sockets then take the plain
     // dial path, which is what those tests want, so a missing service is not an error.
     override fun autoDetectInterfaceControl(fd: Int) {
-        val vpn = DataStore.vpnService ?: return
-        if (!vpn.protect(fd)) throw java.io.IOException("VpnService could not protect the outbound socket")
+        val vpn = DataStore.vpnService
+        if (vpn != null) {
+            if (!vpn.protect(fd)) throw java.io.IOException("VpnService could not protect the outbound socket")
+            return
+        }
+        if (DataStore.serviceMode == Key.MODE_TPROXY_V2) {
+            val network = SagerNet.underlyingNetwork ?: return
+            try {
+                ParcelFileDescriptor.fromFd(fd).use { pfd ->
+                    network.bindSocket(pfd.fileDescriptor)
+                }
+            } catch (e: Throwable) {
+                Logs.w("TPROXY v2 bindSocket to underlying network failed", e)
+            }
+        }
     }
 
     override fun openTun(options: TunOptions): Int {

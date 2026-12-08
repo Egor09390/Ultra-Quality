@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="service_mode_tproxy">TPROXY (root)</string>
+    <string name="service_mode_tproxy_v2">TPROXY v2</string>
     <string name="tproxy_start_failed">Не удалось запустить TPROXY: %s</string>
     <string name="tproxy_stopped">Процесс TPROXY с root остановился.</string>
     <string name="tproxy_no_ingress">TPROXY нужен локальный смешанный вход на 127.0.0.1 или ::.</string>

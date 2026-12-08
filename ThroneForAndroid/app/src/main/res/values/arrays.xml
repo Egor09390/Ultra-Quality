@@ -102,11 +102,13 @@
         <item>@string/service_mode_vpn</item>
         <item>@string/service_mode_proxy</item>
         <item>@string/service_mode_tproxy</item>
+        <item>@string/service_mode_tproxy_v2</item>
     </string-array>
     <string-array name="service_mode_values" translatable="false">
         <item>vpn</item>
         <item>proxy</item>
         <item>tproxy</item>
+        <item>tproxy_v2</item>
     </string-array>
 
     <string-array name="xhttp_mode_entry">

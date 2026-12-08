@@ -10,6 +10,9 @@ object Key {
     const val MODE_VPN = "vpn"
     const val MODE_PROXY = "proxy"
     const val MODE_TPROXY = "tproxy"
+    const val MODE_TPROXY_V2 = "tproxy_v2"
+
+    fun isTproxyMode(mode: String): Boolean = mode == MODE_TPROXY || mode == MODE_TPROXY_V2
 
     const val PROXY_APPS = "proxyApps"
     const val BYPASS_MODE = "bypassMode"

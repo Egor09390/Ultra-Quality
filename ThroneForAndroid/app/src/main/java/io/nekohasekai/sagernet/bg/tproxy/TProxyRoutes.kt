@@ -15,6 +15,7 @@ internal class TProxyRoutes(
     private val prerouting = "THRONE_TPROXY_IN"
     private val table = (100_000L + uid).toString()
     private var vpnInterfaces = emptySet<String>()
+    private var captureAndroidVpnOnly = false
 
     private data class Family(
         val selector: String,
@@ -37,9 +38,11 @@ internal class TProxyRoutes(
         rejectQuic: Boolean = false,
         androidVpnInterfaces: Set<String> = emptySet(),
         restore: ((List<String>, String) -> Unit)? = null,
+        captureAndroidVpnOnly: Boolean = false,
         onQuicRuleError: (Exception) -> Unit = {},
     ) {
         check(undo.isEmpty())
+        this.captureAndroidVpnOnly = captureAndroidVpnOnly
         vpnInterfaces = checkedVpnInterfaces(androidVpnInterfaces)
         try {
             for (family in families) prepare(family, restore)
@@ -97,6 +100,50 @@ internal class TProxyRoutes(
             add(listOf("-A", output) + args)
         }
         outputRule("-o", "lo", "-j", "RETURN")
+        if (captureAndroidVpnOnly) {
+            // TPROXY v2 (Android VPN -> TPROXY):
+            // Mark Throne's own outbound with ANDROID_VPN_PROTECTED before checking -o <vpnInterface>
+            // so Linux reroutes Throne directly to the physical network instead of looping into tun*.
+            outputRule("-m", "owner", "--uid-owner", uid.toString(), "-j", "MARK", "--set-xmark", ANDROID_VPN_PROTECTED)
+            outputRule("-m", "owner", "--uid-owner", uid.toString(), "-j", "RETURN")
+            for (name in vpnInterfaces) {
+                outputRule("-o", name, "-j", "RETURN")
+            }
+            outputRule("-m", "owner", "--uid-owner", "0", "-j", "RETURN")
+            outputRule("-d", family.multicast, "-j", "RETURN")
+            if (family.selector == "-4") outputRule("-d", "255.255.255.255/32", "-j", "RETURN")
+
+            // Replies from a transparent socket must not enter the listener again.
+            add(listOf("-A", prerouting, "-m", "conntrack", "--ctdir", "REPLY", "-j", "RETURN"))
+
+            // Capture DNS (port 53) from Android VPN client UIDs and protected sockets before bypassRanges.
+            for (vpnUid in vpnUids) {
+                for (protocol in listOf("tcp", "udp")) {
+                    outputRule("-m", "owner", "--uid-owner", vpnUid.toString(), "-p", protocol, "--dport", "53", "-j", "MARK", "--set-xmark", MARK)
+                }
+            }
+            for (protocol in listOf("tcp", "udp")) {
+                outputRule("-m", "mark", "--mark", ANDROID_VPN_PROTECTED, "-p", protocol, "--dport", "53", "-j", "MARK", "--set-xmark", MARK)
+            }
+            outputRule("-m", "mark", "--mark", MARK, "-j", "RETURN")
+            for (range in bypassRanges) {
+                if (range.contains(':') == (family.selector == "-6")) outputRule("-d", range, "-j", "RETURN")
+            }
+            // Capture ONLY Android VPN client transport (both pre-tun handshake via vpnUids and protected sockets).
+            for (vpnUid in vpnUids) {
+                for (protocol in listOf("tcp", "udp")) {
+                    outputRule("-m", "owner", "--uid-owner", vpnUid.toString(), "-p", protocol, "-j", "MARK", "--set-xmark", MARK)
+                }
+            }
+            for (protocol in listOf("tcp", "udp")) {
+                outputRule("-m", "mark", "--mark", ANDROID_VPN_PROTECTED, "-p", protocol, "-j", "MARK", "--set-xmark", MARK)
+                add(listOf(
+                    "-A", prerouting, "-p", protocol, "-j", "TPROXY",
+                    "--on-ip", family.localhost, "--on-port", port.toString(), "--tproxy-mark", MARK,
+                ))
+            }
+            return@buildList
+        }
         for (name in vpnInterfaces) {
             outputRule("-o", name, "-j", "RETURN")
         }
@@ -138,10 +185,12 @@ internal class TProxyRoutes(
         if (next == vpnInterfaces) return false
         val added = next - vpnInterfaces
         val removed = vpnInterfaces - next
+        // In v2, rules 1..3 are (-o lo RETURN, uid MARK protected, uid RETURN); insert -o <vpn> after them.
+        val insertIndex = if (captureAndroidVpnOnly) "4" else "1"
         for (family in families) {
             // OUTPUT already has Android's chosen egress. Leave its VPN-bound packets unmarked,
             // including DNS and QUIC, so Android's per-app and per-destination VPN policy applies.
-            for (name in added) run(family.firewall("-I", output, "1", "-o", name, "-j", "RETURN"))
+            for (name in added) run(family.firewall("-I", output, insertIndex, "-o", name, "-j", "RETURN"))
         }
         for (family in families) {
             for (name in removed) run(family.firewall("-D", output, "-o", name, "-j", "RETURN"))

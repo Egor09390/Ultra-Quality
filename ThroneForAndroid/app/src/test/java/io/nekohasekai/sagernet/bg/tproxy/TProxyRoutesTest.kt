@@ -218,4 +218,37 @@ class TProxyRoutesTest {
         assertEquals(2, commands.count { "-D" in it && "PREROUTING" in it })
         assertEquals(2, commands.count { "route" in it && "del" in it })
     }
+
+    @Test
+    fun v2CapturesOnlyAndroidVpnClientsAndProtectsThroneBeforeVpnInterfaceReturn() {
+        val commands = mutableListOf<List<String>>()
+        val routes = TProxyRoutes(10231, 30080, listOf("10.0.0.0/8"), setOf(10257), commands::add)
+        routes.start(androidVpnInterfaces = setOf("tun0"), captureAndroidVpnOnly = true)
+
+        for (firewall in listOf("iptables", "ip6tables")) {
+            val out = commands.filter { it.first().endsWith("/$firewall") && "-A" in it && "THRONE_TPROXY_OUT" in it }
+            // Rules 1..3: lo RETURN, Throne UID MARK protected, Throne UID RETURN, followed by -o tun0 RETURN
+            assertEquals(listOf("-o", "lo", "-j", "RETURN"), out[0].takeLast(4))
+            assertEquals(
+                listOf("-m", "owner", "--uid-owner", "10231", "-j", "MARK", "--set-xmark", "0x00020000/0x00020000"),
+                out[1].takeLast(8),
+            )
+            assertEquals(listOf("-m", "owner", "--uid-owner", "10231", "-j", "RETURN"), out[2].takeLast(6))
+            assertEquals(listOf("-o", "tun0", "-j", "RETURN"), out[3].takeLast(4))
+
+            // Every TPROXY mark rule in v2 must be scoped to a VPN client UID or ANDROID_VPN_PROTECTED.
+            val tproxyMarks = out.filter { "--set-xmark" in it && "0x10000000/0x10000000" in it }
+            assertEquals(8, tproxyMarks.size) // (uid 10257 + protected) x (tcp + udp) x (dns53 + data)
+            assertTrue(tproxyMarks.all { ("--uid-owner" in it && "10257" in it) || ("--mark" in it && "0x00020000/0x00020000" in it) })
+        }
+
+        val beforeUpdate = commands.size
+        assertTrue(routes.setAndroidVpnInterfaces(setOf("tun1")))
+        val updates = commands.drop(beforeUpdate)
+        val inserts = updates.filter { "-I" in it }
+        assertEquals(2, inserts.size)
+        // Dynamic -o <vpn> inserts must land at index 4 (after Throne's own UID bypass rules).
+        assertTrue(inserts.all { it[5] == "-I" && it[6] == "THRONE_TPROXY_OUT" && it[7] == "4" && it[8] == "-o" && it[9] == "tun1" })
+        routes.close()
+    }
 }

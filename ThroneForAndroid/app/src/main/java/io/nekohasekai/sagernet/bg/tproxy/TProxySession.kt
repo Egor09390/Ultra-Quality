@@ -78,7 +78,7 @@ internal class TProxySession(
         }
     }
 
-    fun start(coreConfig: String, initialVpnInterfaces: Set<String>) {
+    fun start(coreConfig: String, initialVpnInterfaces: Set<String>, captureAndroidVpnOnly: Boolean = false) {
         val config = JsonInput.parseObject(coreConfig)
         val mixed = config.array("inbounds")
             .mapNotNull { it as? JsonObject }
@@ -106,7 +106,8 @@ internal class TProxySession(
         val options = jsonObjectOf(
             "uid" to Process.myUid(), "port" to port, "target" to target, "bypass_ranges" to bypass,
             "vpn_uids" to JsonArray().apply { vpnUids.forEach { add(it) } },
-            "reject_quic" to requiresQuicFallback(config),
+            "reject_quic" to (!captureAndroidVpnOnly && requiresQuicFallback(config)),
+            TProxyRootMain.CAPTURE_ANDROID_VPN_ONLY to captureAndroidVpnOnly,
             TProxyRootMain.VPN_INTERFACES to JsonValues.stringArray(initialVpnInterfaces.sorted()),
             "work_dir" to workDir.absolutePath,
         )
