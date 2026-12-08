@@ -26,7 +26,7 @@ class ProxyService : Service(), BaseService.Interface {
     override val data = BaseService.Data(this)
     override val tag: String get() = "SagerNetProxyService"
     override fun createNotification(profileName: String): ServiceNotification =
-        if (DataStore.serviceMode == Key.MODE_TPROXY) {
+        if (Key.isTproxyMode(DataStore.serviceMode)) {
             ServiceNotification(this, profileName, "service-proxy", true, FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         } else {
             ServiceNotification(this, profileName, "service-proxy", true)
@@ -43,7 +43,7 @@ class ProxyService : Service(), BaseService.Interface {
     private val vpnUpdateLock = Mutex()
 
     override suspend fun preInit() {
-        if (DataStore.serviceMode == Key.MODE_TPROXY) {
+        if (Key.isTproxyMode(DataStore.serviceMode)) {
             val proxy = checkNotNull(data.proxy)
             val session = TProxySession(this) {
                 runOnMainDispatcher {
@@ -126,14 +126,18 @@ class ProxyService : Service(), BaseService.Interface {
         if (tproxy !== session || data.state != BaseService.State.Connected) return
         if (!routesChanged && currentVpn == upstreamVpn) return
         upstreamVpn = currentVpn
-        resetUpstreamConnections()
+        // In TPROXY v2 Throne's own outbound stays on the physical network instead of the Android VPN.
+        if (DataStore.serviceMode != Key.MODE_TPROXY_V2) {
+            resetUpstreamConnections()
+        }
     }
 
     override suspend fun startProcesses() {
         super.startProcesses()
         val session = tproxy ?: return
         val coreConfig = checkNotNull(data.proxy).config.coreConfig
-        runInterruptible { session.start(coreConfig, androidVpnInterfaces()) }
+        val captureAndroidVpnOnly = DataStore.serviceMode == Key.MODE_TPROXY_V2
+        runInterruptible { session.start(coreConfig, androidVpnInterfaces(), captureAndroidVpnOnly) }
     }
 
     override suspend fun killProcesses(): Throwable? {

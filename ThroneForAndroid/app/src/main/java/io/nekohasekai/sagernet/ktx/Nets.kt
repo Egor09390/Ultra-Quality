@@ -44,7 +44,7 @@ fun appUserAgent(): String = DataStore.userAgent2.ifBlank { USER_AGENT }
 
 /** App requests use the mixed inbound with net_use_proxy or in proxy service mode (HTTPRequestHelper.cpp:26). */
 fun appRequestsViaProxy(): Boolean = DataStore.netUseProxy || when (DataStore.serviceMode) {
-    Key.MODE_PROXY, Key.MODE_TPROXY -> true
+    Key.MODE_PROXY, Key.MODE_TPROXY, Key.MODE_TPROXY_V2 -> true
     else -> false
 }
 

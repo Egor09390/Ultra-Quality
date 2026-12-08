@@ -25,7 +25,7 @@ class SagerConnection(
     companion object {
         val serviceClass
             get() = when (DataStore.serviceMode) {
-                Key.MODE_PROXY, Key.MODE_TPROXY -> ProxyService::class
+                Key.MODE_PROXY, Key.MODE_TPROXY, Key.MODE_TPROXY_V2 -> ProxyService::class
                 Key.MODE_VPN -> VpnService::class
                 else -> throw UnknownError()
             }.java

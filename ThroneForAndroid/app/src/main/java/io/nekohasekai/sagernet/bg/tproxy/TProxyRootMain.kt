@@ -34,6 +34,7 @@ internal object TProxyRootMain {
     const val LOG = "THRONE_TPROXY_LOG"
     const val ROOT_DENIED = "root-denied"
     const val VPN_INTERFACES = "vpn_interfaces"
+    const val CAPTURE_ANDROID_VPN_ONLY = "capture_android_vpn_only"
 
     @JvmStatic
     fun main(args: Array<String>) {
@@ -89,6 +90,7 @@ internal object TProxyRootMain {
             try {
                 box.start()
                 val vpnUids = options.array("vpn_uids").map { (it as Number).toInt() }.toSet()
+                val captureAndroidVpnOnly = options.bool(CAPTURE_ANDROID_VPN_ONLY)
                 val routes = TProxyRoutes(uid, port, options.array("bypass_ranges").strings(), vpnUids) { run(it) }
                 val cleanup = Thread { runCatching { routes.close() } }
                 Runtime.getRuntime().addShutdownHook(cleanup)
@@ -96,7 +98,7 @@ internal object TProxyRootMain {
                     val vpnInterfaces = options.array(VPN_INTERFACES).strings().toSet()
                     val rulesStartedAt = SystemClock.elapsedRealtime()
                     var batches = 0
-                    routes.start(options.bool("reject_quic"), vpnInterfaces, restore = { command, input ->
+                    routes.start(options.bool("reject_quic"), vpnInterfaces, captureAndroidVpnOnly = captureAndroidVpnOnly, restore = { command, input ->
                         try {
                             run(command, input)
                             batches++
@@ -108,7 +110,11 @@ internal object TProxyRootMain {
                         println("$LOG QUIC rejection unavailable: ${error.message?.lineSequence()?.firstOrNull().orEmpty()}")
                     }
                     println("$LOG Startup relay=${rulesStartedAt - setupStartedAt}ms firewall=${SystemClock.elapsedRealtime() - rulesStartedAt}ms batches=$batches/2")
-                    println("$LOG VPN client UIDs excluded from interception: ${vpnUids.size}")
+                    if (captureAndroidVpnOnly) {
+                        println("$LOG Mode: TPROXY v2 (Android VPN -> TPROXY), VPN client UIDs captured: ${vpnUids.size}")
+                    } else {
+                        println("$LOG VPN client UIDs excluded from interception: ${vpnUids.size}")
+                    }
                     println("$LOG Android VPN egress interfaces: ${vpnInterfaces.joinToString().ifEmpty { "none" }}")
                     println(READY)
                     // EOF ends the session, including when the app dies.
